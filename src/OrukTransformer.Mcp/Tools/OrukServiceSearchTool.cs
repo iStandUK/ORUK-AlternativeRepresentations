@@ -151,7 +151,15 @@ public sealed class OrukServiceSearchTool(
                 "SearchServices: returning {Unique} unique service(s) (from {Total} raw result(s)) for query '{Query}'.",
                 unique.Count, results.Count, query);
 
-        var summaries = unique.Select(r => MapToSummary(r)).ToList();
+        // Resolve prices only after de-duplication and limiting. Free-only results
+        // have already been checked by the client, so do not fetch them twice.
+        var costs = new OrukServiceCostLookup(serviceClient, maxTotal);
+        var summaries = new List<object>(unique.Count);
+        foreach (var result in unique)
+        {
+            var free = freeOnly ? true : await costs.IsFreeAsync(result.FeedBaseUrl, result.Service, cancellationToken);
+            summaries.Add(MapToSummary(result, free));
+        }
         return JsonSerializer.Serialize(new { count = summaries.Count, services = summaries }, JsonOptions);
     }
 
@@ -191,7 +199,7 @@ public sealed class OrukServiceSearchTool(
         }
     }
 
-    private static object MapToSummary(ServiceWithOrigin r)
+    private static object MapToSummary(ServiceWithOrigin r, bool? free)
     {
         var s = r.Service;
         var location = s.ServiceAtLocations
@@ -221,7 +229,7 @@ public sealed class OrukServiceSearchTool(
             age_range = s.MinimumAge.HasValue || s.MaximumAge.HasValue
                 ? $"{s.MinimumAge?.ToString() ?? "any"}–{s.MaximumAge?.ToString() ?? "any"}"
                 : null,
-            free = s.CostOptions.Count == 0 ? (bool?)true : null
+            free
         };
     }
 
