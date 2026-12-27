@@ -47,6 +47,7 @@ public sealed class OrukServiceClient : IOrukServiceClient
         var noLimit = query.MaxRecords < 1;
         var remaining = noLimit ? int.MaxValue : query.MaxRecords;
         var pageSize = MaxPageSize;
+        var costs = query.FreeOnly ? new OrukServiceCostLookup(this, query.MaxRecords) : null;
 
         // Geocode the proximity string to lat,long — ORUK endpoints require coordinates,
         // not postcodes or place names. Passing a raw postcode returns zero results.
@@ -287,9 +288,19 @@ public sealed class OrukServiceClient : IOrukServiceClient
                     !IsWithinRadius(service, geoPoint, query.RadiusKm.Value))
                     continue;
 
+                // Only look up costs for services that passed every other filter.
+                if (costs is not null && await costs.IsFreeAsync(feedBaseUrl, service, cancellationToken) != true)
+                    continue;
+
                 yield return service;
                 remaining--;
                 harvested++;
+            }
+
+            if (costs is { LimitReached: true } && remaining > 0)
+            {
+                _logger.LogWarning("Reached the cost lookup limit for {Feed}. Free results may be incomplete.", feedBaseUrl);
+                yield break;
             }
 
             advance:
@@ -462,13 +473,6 @@ public sealed class OrukServiceClient : IOrukServiceClient
             service.MinimumAge.HasValue &&
             service.MinimumAge.Value > query.MaximumAge.Value)
             return false;
-
-        // Free only
-        if (query.FreeOnly)
-        {
-            var hasCost = service.CostOptions.Any(c => c.Amount.HasValue && c.Amount.Value > 0m);
-            if (hasCost) return false;
-        }
 
         // Taxonomy term filter (client-side fallback)
         if (query.TaxonomyTermIds.Count > 0)
